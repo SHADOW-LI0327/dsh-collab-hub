@@ -5,7 +5,7 @@
  * `collab hub` starts the service; every other command talks to it with the
  * member token saved in ~/.dsh/collab.json.
  */
-import { readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { createHub } from '../lib/server.mjs';
 import { Store } from '../lib/store.mjs';
 import { HubClient, configPath, loadConfig, saveConfig } from '../lib/client.mjs';
@@ -69,6 +69,27 @@ function parse(args) {
 function die(message) {
 	console.error(`collab: ${message}`);
 	process.exitCode = 1;
+}
+
+async function withFileLock(file, fn) {
+	const lock = `${file}.lock`;
+	const deadline = Date.now() + 10_000;
+	for (;;) {
+		try {
+			const handle = await open(lock, 'wx');
+			await handle.close();
+			break;
+		} catch (error) {
+			if (error.code !== 'EEXIST') throw error;
+			if (Date.now() > deadline) throw new Error(`outbox is locked: ${lock}`);
+			await new Promise((resolve) => setTimeout(resolve, 40));
+		}
+	}
+	try {
+		return await fn();
+	} finally {
+		await unlink(lock).catch(() => {});
+	}
 }
 
 async function client(overrides = {}) {
@@ -241,46 +262,48 @@ async function main() {
 		const file = flags.outbox ?? positionals[0];
 		if (!file) return die('sync needs --outbox <file>');
 		const instance = await client();
-		const text = await readFile(String(file), 'utf8');
-		const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
-		const pending = [];
-		let synced = 0;
-		let failed = 0;
-		for (const line of lines) {
-			let entry;
-			try {
-				entry = JSON.parse(line);
-			} catch {
-				failed += 1;
-				pending.push(line);
-				continue;
+		await withFileLock(String(file), async () => {
+			const text = await readFile(String(file), 'utf8');
+			const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+			const pending = [];
+			let synced = 0;
+			let failed = 0;
+			for (const line of lines) {
+				let entry;
+				try {
+					entry = JSON.parse(line);
+				} catch {
+					failed += 1;
+					pending.push(line);
+					continue;
+				}
+				const featureId = entry.featureId ?? flags.feature;
+				if (!featureId || !entry.eventId || !entry.type) {
+					failed += 1;
+					pending.push(line);
+					continue;
+				}
+				try {
+					await instance.appendEvent(featureId, {
+						eventId: entry.eventId,
+						type: entry.type,
+						payload: entry.payload ?? {},
+						occurredAt: entry.occurredAt,
+						source: entry.source ?? 'process-kit',
+					});
+					synced += 1;
+				} catch (error) {
+					failed += 1;
+					pending.push(line);
+					console.error(`sync failed for ${entry.eventId}: ${error.message}`);
+				}
 			}
-			const featureId = entry.featureId ?? flags.feature;
-			if (!featureId || !entry.eventId || !entry.type) {
-				failed += 1;
-				pending.push(line);
-				continue;
-			}
-			try {
-				await instance.appendEvent(featureId, {
-					eventId: entry.eventId,
-					type: entry.type,
-					payload: entry.payload ?? {},
-					occurredAt: entry.occurredAt,
-					source: entry.source ?? 'process-kit',
-				});
-				synced += 1;
-			} catch (error) {
-				failed += 1;
-				pending.push(line);
-				console.error(`sync failed for ${entry.eventId}: ${error.message}`);
-			}
-		}
-		const tmp = `${file}.${process.pid}.tmp`;
-		await writeFile(tmp, pending.length ? `${pending.join('\n')}\n` : '', 'utf8');
-		await rename(tmp, String(file));
-		console.log(`synced ${synced}, pending ${pending.length}, failed ${failed}`);
-		if (failed > 0) process.exitCode = 1;
+			const tmp = `${file}.${process.pid}.tmp`;
+			await writeFile(tmp, pending.length ? `${pending.join('\n')}\n` : '', 'utf8');
+			await rename(tmp, String(file));
+			console.log(`synced ${synced}, pending ${pending.length}, failed ${failed}`);
+			if (failed > 0) process.exitCode = 1;
+		});
 		return;
 	}
 
