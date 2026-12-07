@@ -74,34 +74,19 @@ node bin/collab.mjs delta FEAT-001 --since 12
 
 MCP 会读 `~/.dsh/collab.json`；也可以显式给 `COLLAB_HUB_URL` + `COLLAB_TOKEN`。
 
-工具：`collab_context`、`collab_delta`、`collab_publish`、`collab_status`、`collab_question`、`collab_answer`、`collab_handoff`、`collab_project_create`、`collab_feature_create`、`collab_project_archive`、`collab_feature_archive`、`collab_register`。
+工具：`collab_context`、`collab_delta`、`collab_event_append`、`collab_publish`、`collab_status`、`collab_question`、`collab_answer`、`collab_handoff`、`collab_project_create`、`collab_feature_create`、`collab_project_archive`、`collab_feature_archive`、`collab_register`。
 
-#### 方式 B：dsh-process-kit（DSH 里直接用）
+#### 方式 B：dsh-process-kit
 
-`dsh-process-kit >= 0.12.0` 自带 `hub_*` 工具。每个成员：
+`dsh-process-kit >= 0.13.0` 不再内置 `hub_*` 工具，Hub 通过 MCP 接入。配置好 Hub MCP 后，Agent 使用 `mcp__collab__collab_*`。
+
+`process_journal` 会往 `docs/process/.hub-outbox.jsonl` 写待同步事件；Hub CLI 消费：
 
 ```bash
-node bin/collab.mjs register --name A --role frontend --hub http://<server>:8787
+node bin/collab.mjs sync --outbox docs/process/.hub-outbox.jsonl
 ```
 
-在仓库里绑定一次：
-
-```text
-hub_link(project="shop", feature="FEAT-001")
-```
-
-它会写 `docs/process/.hub.json`（只有 project/feature，不含 token）。之后 Agent 在 DSH 里：
-
-- `hub_context`：开工先看对方状态 / 问题 / 产物；
-- `hub_health`：不确定 Hub 是否可达时做一次非阻塞检测；
-- `hub_project_create` / `hub_feature_create`：项目或 feature 不存在时由 Agent 自动创建，feature 默认绑定本仓库；
-- `hub_status`：更新“我在做什么”；
-- `hub_publish`：发布设计，带摘要；
-- `hub_question` / `hub_answer`：留问题、回答；
-- `hub_handoff`：交接；
-- `hub_board`：团队总览。
-
-`docs/process` 和 journal 仍是每个仓库的真源；Hub 只做跨仓库的上下文层。
+`eventId` 由 process-kit 生成，Hub 按 `eventId` 幂等去重。失败的事件留在 outbox，重跑即可。
 
 ## MCP 接入
 
@@ -145,7 +130,7 @@ DSH 使用 `@deepseek-ai/dsh-mcp-client`：
 
 登录页也提供可复制的提示：填入 token、选客户端格式，复制给 Agent 即可。
 
-## Docker 部署## Docker 部署
+## Docker 部署
 
 仓库自带 `Dockerfile` 和 `docker-compose.yml`，零 npm 依赖：
 
@@ -254,7 +239,7 @@ GET /api/openapi.json     → OpenAPI 3.1 文档
 GET /api/health           → 健康检查
 ```
 
-`/api` 返回的目录里会列出 `POST /api/register`、`/api/features/{id}/context`、
+`/api` 返回的目录里会列出 `POST /api/register`、`/api/features/{id}/context`、`/api/features/{id}/events`、
 `/api/features/{id}/artifacts`、归档接口等全部路径和用途；OpenAPI 文档可直接导入
 Postman / Insomnia / 代码生成器。
 

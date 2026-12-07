@@ -5,7 +5,7 @@
  * `collab hub` starts the service; every other command talks to it with the
  * member token saved in ~/.dsh/collab.json.
  */
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createHub } from '../lib/server.mjs';
 import { Store } from '../lib/store.mjs';
 import { HubClient, configPath, loadConfig, saveConfig } from '../lib/client.mjs';
@@ -35,6 +35,7 @@ Usage:
   collab question <feature> <text>
   collab answer <question-id> <text>
   collab handoff <feature> <note>
+  collab sync --outbox <file> [--feature <id>]
 
 States: idle, designing, implementing, reviewing, blocked, done
 `;
@@ -234,6 +235,53 @@ async function main() {
 			return;
 		}
 		return die('feature commands: create | list | archive');
+	}
+
+	if (command === 'sync') {
+		const file = flags.outbox ?? positionals[0];
+		if (!file) return die('sync needs --outbox <file>');
+		const instance = await client();
+		const text = await readFile(String(file), 'utf8');
+		const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+		const pending = [];
+		let synced = 0;
+		let failed = 0;
+		for (const line of lines) {
+			let entry;
+			try {
+				entry = JSON.parse(line);
+			} catch {
+				failed += 1;
+				pending.push(line);
+				continue;
+			}
+			const featureId = entry.featureId ?? flags.feature;
+			if (!featureId || !entry.eventId || !entry.type) {
+				failed += 1;
+				pending.push(line);
+				continue;
+			}
+			try {
+				await instance.appendEvent(featureId, {
+					eventId: entry.eventId,
+					type: entry.type,
+					payload: entry.payload ?? {},
+					occurredAt: entry.occurredAt,
+					source: entry.source ?? 'process-kit',
+				});
+				synced += 1;
+			} catch (error) {
+				failed += 1;
+				pending.push(line);
+				console.error(`sync failed for ${entry.eventId}: ${error.message}`);
+			}
+		}
+		const tmp = `${file}.${process.pid}.tmp`;
+		await writeFile(tmp, pending.length ? `${pending.join('\n')}\n` : '', 'utf8');
+		await rename(tmp, String(file));
+		console.log(`synced ${synced}, pending ${pending.length}, failed ${failed}`);
+		if (failed > 0) process.exitCode = 1;
+		return;
 	}
 
 	if (command === 'context') {

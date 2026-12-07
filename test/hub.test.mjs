@@ -132,6 +132,24 @@ test('hub: register, project, feature, status, artifacts, questions, board', asy
   const delta = await json(await fetch(`${base}/api/features/FEAT-001/delta?since=${context.body.cursor}`, { headers: auth }));
   assert.equal(delta.body.events.length, 0);
 
+  const event = await json(await fetch(`${base}/api/features/FEAT-001/events`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ eventId: 'process-kit:FEAT-001:1', type: 'journal.appended', payload: { step: 'dev' } }),
+  }));
+  assert.equal(event.status, 200);
+  assert.equal(event.body.duplicate, false);
+  assert.equal(event.body.event.eventId, 'process-kit:FEAT-001:1');
+  const cursor = event.body.cursor;
+  const duplicateEvent = await json(await fetch(`${base}/api/features/FEAT-001/events`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ eventId: 'process-kit:FEAT-001:1', type: 'journal.appended', payload: { step: 'dev' } }),
+  }));
+  assert.equal(duplicateEvent.body.duplicate, true);
+  assert.equal(duplicateEvent.body.event.id, event.body.event.id);
+  const eventDelta = await json(await fetch(`${base}/api/features/FEAT-001/delta?since=0`, { headers: auth }));
+  assert.ok(eventDelta.body.events.some((item) => item.eventId === 'process-kit:FEAT-001:1'));
+  assert.ok(eventDelta.body.cursor >= cursor);
+
   const board = await json(await fetch(`${base}/api/board`, { headers: auth }));
   assert.equal(board.status, 200);
   assert.equal(board.body.projects.length, 1);
